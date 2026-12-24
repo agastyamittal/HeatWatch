@@ -4,7 +4,7 @@ from camera import Camera
 from serial_reader import SerialReader
 from ml_model import MLModel
 from notify import Notify
-import config
+import settings
 
 def should_notify(temp_too_high, detected_classes):
     TRIGGER_CLASSES = ['person', 'dog', 'cat']
@@ -19,9 +19,11 @@ def main():
     notifications_sent = 0
     authorities_notified = False
     last_high_temp = False
+    trigger_state = False
+    pending = 0
     
-    camera = Camera(camera_index=config.CAMERA_INDEX)
-    serial_reader = SerialReader(config.SERIAL_PORT, config.BAUD_RATE)
+    camera = Camera(camera_index=settings.CAMERA_INDEX)
+    serial_reader = SerialReader(settings.SERIAL_PORT, settings.BAUD_RATE)
     ml_model = MLModel()
     notify = Notify()
 
@@ -33,30 +35,33 @@ def main():
                 continue
             temp = serial_reader.read_temperature()
 
-            results = ml_model.infer(frame)
-            annotated_frame = ml_model.draw_boxes(frame, results)
-
-            detected_classes = []
-            class_names = results.names
-            result = results[0]
-            class_ids = result.boxes.cls.cpu().numpy()
-            for cls_id in class_ids:
-                detected_classes.append(class_names[int(cls_id)])
-            detected_classes = list(set(detected_classes))
+            detections = ml_model.infer(frame)
+            annotated_frame = ml_model.draw_boxes(frame, detections)
+            detected_classes = list({ml_model.class_name(d[0]) for d in detections})
                 
             now = time.time()
             
             if temp is not None:
-                is_high_temp = temp > config.TEMP_THRESHOLD
+                is_high_temp = temp > settings.TEMP_THRESHOLD
+                last_high_temp = is_high_temp
             else:
                 is_high_temp = last_high_temp
+            
+            raw = should_notify(is_high_temp, detected_classes)
+            need = settings.DETECT_CONFIRM_ON if raw else settings.DETECT_CONFIRM_OFF
+            if raw != trigger_state:
+                pending += 1
+                if pending >= need:
+                    trigger_state = raw
+                    pending = 0
+            else:
+                pending = 0
                 
-            if should_notify(is_high_temp, detected_classes):
+            if trigger_state:
                 if last_high_temp_start is None:
                     last_high_temp_start = now
                     notifications_sent = 0
                     authorities_notified = False
-                    last_high_temp = True
 
                 elapsed = now - last_high_temp_start
 
@@ -67,7 +72,8 @@ def main():
                             authorities_notified = True
                             notify.send_alert("Authorities notified.")
                         else:
-                            notify.send_alert(f"High temperature alert: {temp:.2f}°C")
+                            temp_str = f"{temp:.2f}°C" if temp is not None else "unknown"
+                            notify.send_alert(f"High temperature alert: {temp_str}")
                             print(f"Notification sent at {int(elapsed)} seconds.")
                         notifications_sent += 1
             else:
@@ -76,7 +82,6 @@ def main():
                 last_high_temp_start = None
                 notifications_sent = 0
                 authorities_notified = False
-                last_high_temp=False
 
             cv2.imshow('Camera feed with bounding boxes', annotated_frame)
 
