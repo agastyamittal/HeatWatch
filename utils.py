@@ -10,16 +10,10 @@ from collections import Counter
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-
 def iou_width_height(boxes1, boxes2):
-    intersection = torch.min(boxes1[..., 0], boxes2[..., 0]) * torch.min(
-        boxes1[..., 1], boxes2[..., 1]
-    )
-    union = (
-        boxes1[..., 0] * boxes1[..., 1] + boxes2[..., 0] * boxes2[..., 1] - intersection
-    )
+    intersection = torch.min(boxes1[..., 0], boxes2[..., 0]) * torch.min(boxes1[..., 1], boxes2[..., 1])
+    union = (boxes1[..., 0] * boxes1[..., 1] + boxes2[..., 0] * boxes2[..., 1] - intersection)
     return intersection / union
-
 
 def intersection_over_union(boxes_preds, boxes_labels, box_format="midpoint"):
     if box_format == "midpoint":
@@ -53,37 +47,29 @@ def intersection_over_union(boxes_preds, boxes_labels, box_format="midpoint"):
 
     return intersection / (box1_area + box2_area - intersection + 1e-6)
 
-
 def non_max_suppression(bboxes, iou_threshold, threshold, box_format="corners"):
     assert type(bboxes) == list
+    if not bboxes:
+        return []
 
-    bboxes = [box for box in bboxes if box[1] > threshold]
-    bboxes = sorted(bboxes, key=lambda x: x[1], reverse=True)
-    bboxes_after_nms = []
+    from torchvision.ops import batched_nms
 
-    while bboxes:
-        chosen_box = bboxes.pop(0)
+    t = torch.as_tensor(bboxes, dtype=torch.float32)
+    t = t[t[:, 1] > threshold]
+    if t.shape[0] == 0:
+        return []
 
-        bboxes = [
-            box
-            for box in bboxes
-            if box[0] != chosen_box[0]
-            or intersection_over_union(
-                torch.tensor(chosen_box[2:]),
-                torch.tensor(box[2:]),
-                box_format=box_format,
-            )
-            < iou_threshold
-        ]
+    coords = t[:, 2:6]
+    if box_format == "midpoint":
+        xy, wh = coords[:, 0:2], coords[:, 2:4]
+        boxes_xyxy = torch.cat([xy - wh / 2, xy + wh / 2], dim=1)
+    else:
+        boxes_xyxy = coords
 
-        bboxes_after_nms.append(chosen_box)
+    keep = batched_nms(boxes_xyxy, t[:, 1].contiguous(), t[:, 0].long(), iou_threshold)
+    return t[keep].tolist()
 
-    return bboxes_after_nms
-
-
-def mean_average_precision(
-    pred_boxes, true_boxes, iou_threshold=0.5, box_format="midpoint", num_classes=20
-):
+def mean_average_precision(pred_boxes, true_boxes, iou_threshold=0.5, box_format="midpoint", num_classes=20):
     average_precisions = []
     epsilon = 1e-6
 
@@ -108,21 +94,14 @@ def mean_average_precision(
         total_true_bboxes = len(ground_truths)
         if total_true_bboxes == 0:
             continue
-
         for detection_idx, detection in enumerate(detections):
-            ground_truth_img = [
-                bbox for bbox in ground_truths if bbox[0] == detection[0]
-            ]
+            ground_truth_img = [bbox for bbox in ground_truths if bbox[0] == detection[0]]
 
             num_gts = len(ground_truth_img)
             best_iou = 0
 
             for idx, gt in enumerate(ground_truth_img):
-                iou = intersection_over_union(
-                    torch.tensor(detection[3:]),
-                    torch.tensor(gt[3:]),
-                    box_format=box_format,
-                )
+                iou = intersection_over_union(torch.tensor(detection[3:]), torch.tensor(gt[3:]), box_format=box_format,)
 
                 if iou > best_iou:
                     best_iou = iou
@@ -149,8 +128,7 @@ def mean_average_precision(
         return torch.tensor(0.0)
     return sum(average_precisions) / len(average_precisions)
 
-
-def plot_image(image, boxes):
+def plot_image(image, boxes, save_path=None):
     cmap = plt.get_cmap("tab20b")
     class_labels = config.COCO_LABELS if config.DATASET=='COCO' else config.PASCAL_CLASSES
     colors = [cmap(i) for i in np.linspace(0, 1, len(class_labels))]
@@ -165,37 +143,18 @@ def plot_image(image, boxes):
         box = box[2:]
         upper_left_x = box[0] - box[2] / 2
         upper_left_y = box[1] - box[3] / 2
-        rect = patches.Rectangle(
-            (upper_left_x * width, upper_left_y * height),
-            box[2] * width,
-            box[3] * height,
-            linewidth=2,
-            edgecolor=colors[int(class_pred)],
-            facecolor="none",
-        )
+        rect = patches.Rectangle((upper_left_x * width, upper_left_y * height), box[2] * width, box[3] * height, linewidth=2, edgecolor=colors[int(class_pred)], facecolor="none",)
         ax.add_patch(rect)
-        plt.text(
-            upper_left_x * width,
-            upper_left_y * height,
-            s=class_labels[int(class_pred)],
-            color="white",
-            verticalalignment="top",
-            bbox={"color": colors[int(class_pred)], "pad": 0},
-        )
+        plt.text(upper_left_x * width, upper_left_y * height, s=class_labels[int(class_pred)], color="white", verticalalignment="top", bbox={"color": colors[int(class_pred)], "pad": 0},)
 
-    plt.show()
+    if save_path:
+      ax.axis("off")
+      plt.savefig(save_path, bbox_inches="tight", pad_inches=0)
+      plt.close(fig)
+    else:
+      plt.show()
 
-
-def get_evaluation_bboxes(
-    loader,
-    model,
-    iou_threshold,
-    anchors,
-    threshold,
-    box_format="midpoint",
-    device=None,
-    max_batches=None,
-  ):
+def get_evaluation_bboxes(loader, model, iou_threshold, anchors, threshold, box_format="midpoint", device=None, max_batches=None,):
     device = device or config.DEVICE
     model.eval()
     train_idx = 0
@@ -214,35 +173,21 @@ def get_evaluation_bboxes(
         for i in range(3):
             S = predictions[i].shape[2]
             anchor = torch.tensor([*anchors[i]]).to(device) * S
-            boxes_scale_i = cells_to_bboxes(
-                predictions[i], anchor, S=S, is_preds=True
-            )
+            boxes_scale_i = cells_to_bboxes(predictions[i], anchor, S=S, is_preds=True)
             for idx, (box) in enumerate(boxes_scale_i):
                 bboxes[idx] += box
-        true_bboxes = cells_to_bboxes(
-            labels[2], anchor, S=S, is_preds=False
-        )
+        true_bboxes = cells_to_bboxes(labels[2], anchor, S=S, is_preds=False)
 
         for idx in range(batch_size):
-            nms_boxes = non_max_suppression(
-                bboxes[idx],
-                iou_threshold=iou_threshold,
-                threshold=threshold,
-                box_format=box_format,
-            )
-
+            nms_boxes = non_max_suppression(bboxes[idx], iou_threshold=iou_threshold, threshold=threshold, box_format=box_format,)
             for nms_box in nms_boxes:
                 all_pred_boxes.append([train_idx] + nms_box)
-
             for box in true_bboxes[idx]:
                 if box[1] > threshold:
                     all_true_boxes.append([train_idx] + box)
-
             train_idx += 1
-
     model.train()
     return all_pred_boxes, all_true_boxes
-
 
 def cells_to_bboxes(predictions, anchors, S, is_preds=True):
     BATCH_SIZE = predictions.shape[0]
@@ -275,6 +220,8 @@ def check_class_accuracy(model, loader, threshold):
     tot_class_preds, correct_class = 0, 0
     tot_noobj, correct_noobj = 0, 0
     tot_obj, correct_obj = 0, 0
+    conf_obj_sum, conf_obj_n, conf_obj_max = 0.0, 0, 0.0
+    conf_noobj_sum, conf_noobj_n = 0.0, 0
 
     for idx, (x, y) in enumerate(tqdm(loader)):
         x = x.to(config.DEVICE)
@@ -290,6 +237,7 @@ def check_class_accuracy(model, loader, threshold):
                 torch.argmax(out[i][..., 5:][obj], dim=-1) == y[i][..., 5][obj]
             )
             tot_class_preds += torch.sum(obj)
+
             conf = torch.sigmoid(out[i][..., 0])
             obj_preds = conf > threshold
             correct_obj += torch.sum(obj_preds[obj] == y[i][..., 0][obj])
@@ -297,9 +245,24 @@ def check_class_accuracy(model, loader, threshold):
             correct_noobj += torch.sum(obj_preds[noobj] == y[i][..., 0][noobj])
             tot_noobj += torch.sum(noobj)
 
+            if obj.any():
+                co = conf[obj]
+                conf_obj_sum += co.sum().item()
+                conf_obj_n += co.numel()
+                conf_obj_max = max(conf_obj_max, co.max().item())
+            if noobj.any():
+                cn = conf[noobj]
+                conf_noobj_sum += cn.sum().item()
+                conf_noobj_n += cn.numel()
+
     print(f"Class accuracy is: {(correct_class/(tot_class_preds+1e-16))*100:2f}%")
     print(f"No obj accuracy is: {(correct_noobj/(tot_noobj+1e-16))*100:2f}%")
     print(f"Obj accuracy is: {(correct_obj/(tot_obj+1e-16))*100:2f}%")
+    mean_obj = conf_obj_sum / max(conf_obj_n, 1)
+    mean_noobj = conf_noobj_sum / max(conf_noobj_n, 1)
+    print(f"Obj conf: mean@obj={mean_obj:.4f} max@obj={conf_obj_max:.4f} "
+          f"mean@noobj={mean_noobj:.4f} ratio={mean_obj/max(mean_noobj,1e-12):.1f}x "
+          f"(threshold={threshold})")
     model.train()
 
 
@@ -316,6 +279,7 @@ def get_mean_std(loader):
 
     return mean, std
 
+
 def save_checkpoint(model, optimizer, scaler, epoch, filename="my_checkpoint.pth.tar"):
     print("Saving checkpoint")
     checkpoint = {
@@ -325,6 +289,7 @@ def save_checkpoint(model, optimizer, scaler, epoch, filename="my_checkpoint.pth
         "epoch": epoch,
     }
     torch.save(checkpoint, filename)
+
 
 def load_checkpoint(checkpoint_file, model, optimizer, lr, scaler=None, checkpoint=None):
     print("=> Loading checkpoint")
@@ -340,6 +305,7 @@ def load_checkpoint(checkpoint_file, model, optimizer, lr, scaler=None, checkpoi
     print(f"=> Resuming at epoch {start_epoch}")
     return start_epoch
 
+
 def find_checkpoint(candidates):
     for path in candidates:
         if not path or not os.path.exists(path):
@@ -353,13 +319,35 @@ def find_checkpoint(candidates):
         return path, checkpoint
     return None, None
 
+
+def assert_drive_mounted(path):
+    if not path or not str(path).startswith("/content/drive"):
+        return
+    if not os.path.ismount("/content/drive") and not os.path.isdir("/content/drive/MyDrive"):
+        raise RuntimeError(
+            f"{path} is under /content/drive , Drive is not mounted."
+        )
+
+
+def drive_backup(local_path, drive_dir):
+    import shutil
+
+    if not drive_dir:
+        return
+    assert_drive_mounted(drive_dir)
+    os.makedirs(drive_dir, exist_ok=True)
+    target = os.path.join(drive_dir, os.path.basename(local_path))
+    if os.path.exists(target):
+        shutil.move(target, os.path.join(drive_dir, "checkpoint_prev.pth.tar"))
+    shutil.copy(local_path, target)
+    print(f"=> Backed up checkpoint to {target}")
+
 def log_epoch(path, epoch, loss, mapval=""):
     import csv
+
     if not path:
         return
-    directory = os.path.dirname(path)
-    if directory:
-        os.makedirs(directory, exist_ok=True)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     write_header = not os.path.exists(path)
     with open(path, "a", newline="") as f:
         writer = csv.writer(f)
@@ -430,28 +418,22 @@ def get_loaders(train_csv_path, test_csv_path):
 def plot_couple_examples(model, loader, thresh, iou_thresh, anchors):
     model.eval()
     x, y = next(iter(loader))
-    x = x.to(config.DEVICE)
+    x = x.to("cuda")
     with torch.no_grad():
         out = model(x)
         bboxes = [[] for _ in range(x.shape[0])]
         for i in range(3):
             batch_size, A, S, _, _ = out[i].shape
             anchor = anchors[i]
-            boxes_scale_i = cells_to_bboxes(
-                out[i], anchor, S=S, is_preds=True
-            )
+            boxes_scale_i = cells_to_bboxes(out[i], anchor, S=S, is_preds=True)
             for idx, (box) in enumerate(boxes_scale_i):
                 bboxes[idx] += box
 
         model.train()
 
     for i in range(batch_size):
-        nms_boxes = non_max_suppression(
-            bboxes[i], iou_threshold=iou_thresh, threshold=thresh, box_format="midpoint",
-        )
+        nms_boxes = non_max_suppression(bboxes[i], iou_threshold=iou_thresh, threshold=thresh, box_format="midpoint",)
         plot_image(x[i].permute(1,2,0).detach().cpu(), nms_boxes)
-
-
 
 def seed_everything(seed=42):
     os.environ['PYTHONHASHSEED'] = str(seed)

@@ -39,7 +39,6 @@ class CnnBlock(nn.Module):
             return self.lrelu(self.bn(self.conv(x)))
         else:
             return self.conv(x)
-     
 
 class ResidualBlock(nn.Module):
     def __init__(self, chans, use_res = True, repeats = 1):
@@ -109,7 +108,6 @@ class Yolov3(nn.Module):
                     layers.append(nn.Upsample(scale_factor=2))
                     ichans=ichans*3
         return layers
-
 
 if __name__ == "__main__":
     num_classes = 20

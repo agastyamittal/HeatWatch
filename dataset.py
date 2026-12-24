@@ -56,6 +56,7 @@ class YoloDataset(Dataset):
                     targets[scaleI][anchorOS, i, j, 1:5] = box_coords
                     targets[scaleI][anchorOS, i, j, 5] = int(class_label)
                     has_anchor[scaleI] = True
+
                 elif not anchor_taken and iou_anchors[anchorI] > self.ignore_iou_thresh:
                     targets[scaleI][anchorOS, i, j, 0] = -1
         return image, tuple(targets)
